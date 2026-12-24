@@ -1,0 +1,16 @@
+{
+  "name": "easy-research",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "migrate:local": "wrangler d1 migrations apply research-board --local",
+    "dev": "wrangler dev",
+    "test": "node test/smoke.mjs",
+    "bundle": "node scripts/bundle.mjs",
+    "deploy": "wrangler d1 migrations apply research-board --remote && wrangler deploy"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "wrangler": "^4.177.0"
+  }
+}

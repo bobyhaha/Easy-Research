@@ -1,0 +1,23 @@
+name = "research-board"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+
+# Text imports for the page, client script, styles and agent prompt.
+[[rules]]
+type = "Text"
+globs = ["**/*.css", "**/*.html", "**/*.txt", "**/*.client.js"]
+fallthrough = false
+
+[[rules]]
+type = "Data"
+globs = ["**/*.woff2", "**/*.mp4", "**/*.jpg"]
+fallthrough = false
+
+[vars]
+SITE_NAME = "Easy Research"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "research-board"
+database_id = "00000000-0000-0000-0000-000000000000" # replace with the id from `wrangler d1 create`
+migrations_dir = "migrations"
