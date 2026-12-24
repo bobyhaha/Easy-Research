@@ -1,9 +1,8 @@
-// End-to-end check of the API rules. Start `npm run dev` first (BOARD_PASSWORD comes from .dev.vars).
+// End-to-end check of the API rules. Start `npm run dev` first The invite code comes from .dev.vars.
 import assert from 'node:assert/strict';
 const B = process.env.BOARD_URL || 'http://localhost:8787';
-if (process.env.BOARD_PASSWORD === undefined) process.loadEnvFile('.dev.vars');
-const password = process.env.BOARD_PASSWORD;
-assert.ok(password, 'Set BOARD_PASSWORD in .dev.vars or the environment');
+if (process.env.SIGNUP_CODE === undefined) process.loadEnvFile('.dev.vars');
+const code = process.env.SIGNUP_CODE, password = 'correct horse battery';
 async function call(auth, method, path, body, status = 200) {
   const headers = {...auth, ...(body ? {'content-type': 'application/json'} : {})};
   const r = await fetch(B + path, {method, headers, body: body && JSON.stringify(body)});
@@ -12,11 +11,27 @@ async function call(auth, method, path, body, status = 200) {
   return (r.headers.get('content-type') || '').includes('json') ? JSON.parse(text) : text;
 }
 await call({}, 'GET', '/api/board', null, 401);
-await call({}, 'POST', '/api/login', {name: 'Smoke', password: 'wrong'}, 401);
-const login = await fetch(B + '/api/login', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({name: 'Smoke', password})});
-assert.equal(login.status, 200);
-const human = {cookie: login.headers.get('set-cookie').split(';')[0]};
 const run = Date.now().toString(36);
+const cookie = async (path, body, status) => {
+  const r = await fetch(B + path, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
+  assert.equal(r.status, status, path + ': ' + (await r.text()).slice(0, 200));
+  return {cookie: (r.headers.get('set-cookie') || '').split(';')[0]};
+};
+await call({}, 'POST', '/api/signup', {name: 'Smoke' + run, password}, 403);                        // no invite code
+await call({}, 'POST', '/api/signup', {name: 'Smoke' + run, password, code: 'wrong'}, 403);
+await call({}, 'POST', '/api/signup', {name: 'Smoke' + run, password: 'short', code}, 400);
+const first = await cookie('/api/signup', {name: 'Smoke' + run, password, code}, 201);
+await call({}, 'POST', '/api/signup', {name: 'smoke' + run, password, code}, 409);                  // names ignore case
+const guest = await cookie('/api/signup', {name: 'Guest' + run, password, code}, 201);
+await call({}, 'POST', '/api/login', {name: 'Smoke' + run, password: 'wrong password'}, 401);
+await call({}, 'POST', '/api/login', {name: 'Nobody' + run, password}, 401);
+await call(first, 'POST', '/api/password', {current: 'wrong password', password: password + '2'}, 403);
+await cookie('/api/password', {}, 401);
+assert.equal((await fetch(B + '/api/password', {method: 'POST', headers: {...first, 'content-type': 'application/json'}, body: JSON.stringify({current: password, password: password + '2'})})).status, 200);
+await call(first, 'GET', '/api/me', null, 401);                                                     // old sessions end
+await call({}, 'POST', '/api/login', {name: 'Smoke' + run, password}, 401);
+const human = await cookie('/api/login', {name: 'SMOKE' + run, password: password + '2'}, 200);
+assert.doesNotMatch(JSON.stringify(await call(human, 'GET', '/api/me')), /hash|pbkdf2/);
 const mk = async (name, s) => ({authorization: 'Bearer ' + (await call(human, 'POST', '/api/agents', {name: name + run, ...s}, 201)).token});
 const project = (await call(human, 'POST', '/api/projects', {name: 'Smoke ' + run}, 201)).id;
 const task = (await call(human, 'POST', '/api/tasks', {title: 'One slot', project_id: project, max_agents: 1}, 201)).id;
@@ -47,4 +62,34 @@ assert.equal((await call(human, 'GET', '/api/board')).agents.find(x => x.id === 
 await call(human, 'PATCH', '/api/agents/' + id, {revoke: true});
 await call(a, 'GET', '/api/me', null, 401);
 assert.equal((await call(human, 'GET', '/api/tasks/' + other)).status, 'open'); // revoking reopens its task
+
+// Ownership: other accounts can post, but not change what isn't theirs.
+await call(guest, 'PATCH', '/api/tasks/' + other, {status: 'done'}, 403);
+await call(guest, 'PATCH', '/api/projects/' + project, {name: 'x'}, 404);
+const said = (await call(guest, 'POST', `/api/tasks/${other}/posts`, {kind: 'question', body: 'why?'}, 201)).id;
+await call(human, 'DELETE', `/api/tasks/${other}/posts/${said}`, null, 403);
+await call(guest, 'DELETE', `/api/tasks/${other}/posts/${said}`);
+const bId = (await call(human, 'GET', '/api/agents')).agents.find(x => x.name === 'b' + run).id;
+assert.equal((await call(guest, 'GET', '/api/agents')).agents.length, 0);
+await call(guest, 'PATCH', '/api/agents/' + bId, {revoke: true}, 404);
+await call(human, 'PATCH', '/api/tasks/' + child, {title: 'Renamed'});                              // your agent's task is yours
+
+// Limits: defaults, agents can't raise them, and a used-up task takes no new agents.
+let lim = await call(human, 'GET', '/api/tasks/' + other);
+assert.deepEqual([lim.max_hours, lim.max_tokens, lim.limit_reached, lim.can_edit], [24, 100000000, null, true]);
+assert.equal((await call(guest, 'GET', '/api/tasks/' + other)).can_edit, false);
+await call(human, 'PATCH', '/api/tasks/' + other, {max_tokens: 5000, max_hours: 2});
+await call(b, 'PATCH', '/api/tasks/' + other, {max_tokens: 9e9}, 403);
+const sub = (await call(b, 'POST', '/api/tasks', {title: 'Sub', parent_id: other, max_tokens: 9e9, max_hours: 500}, 201)).id;
+lim = await call(human, 'GET', '/api/tasks/' + sub);
+assert.deepEqual([lim.max_hours, lim.max_tokens], [2, 5000]);
+await call(b, 'POST', `/api/tasks/${other}/claim`, {});
+await call(b, 'POST', `/api/tasks/${other}/posts`, {kind: 'update', body: 'x', tokens: -5}, 400);
+await call(b, 'POST', `/api/tasks/${other}/posts`, {kind: 'update', body: 'x', tokens: 6000}, 201);
+assert.match(await call(b, 'GET', `/api/tasks/${other}.md`), /TOKEN LIMIT REACHED/);
+await call(b, 'DELETE', `/api/tasks/${other}/claim`);
+await call(b, 'POST', `/api/tasks/${other}/claim`, {}, 409);
+await call(human, 'PATCH', '/api/tasks/' + other, {max_tokens: 100000000});
+await call(b, 'POST', `/api/tasks/${other}/claim`, {});
+assert.match(me.prompt, /100M/);
 console.log('all checks passed');

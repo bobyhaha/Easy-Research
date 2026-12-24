@@ -4,7 +4,7 @@
   const $ = s => document.querySelector(s);
   const KIND_LABEL = {update: 'Update', result: 'Result', summary: 'Summary', question: 'Question', idea: 'Idea'};
   const STATUS_LABEL = {open: 'Open', active: 'In progress', done: 'Done', archived: 'Archived'};
-  let me = null, board = null, filter = 'all', currentTask = null, poll = null, project = null;
+  let me = null, board = null, filter = 'all', currentTask = null, poll = null, project = null, after = null;
 
   // ---------- helpers ----------
   function h(tag, attrs, ...kids) {
@@ -111,7 +111,7 @@
   }
 
   // ---------- routing ----------
-  const views = ['landing', 'board', 'task', 'agents', 'guide'];
+  const views = ['landing', 'signin', 'signup', 'account', 'board', 'task', 'agents', 'guide'];
   function show(name) {
     for (const v of views) $('#view-' + v).hidden = v !== name;
     const tab = name === 'task' ? 'board' : name;
@@ -129,7 +129,15 @@
       if (part) part.scrollIntoView(); else window.scrollTo(0, 0);
       markPart(); return;
     }
-    if (!me) { show('landing'); return; }
+    const form = hash.match(/^\/(signin|signup)$/);
+    if (form && !me) { show(form[1]); $('#' + form[1]).querySelector('input')?.focus(); return; }
+    if (form) { const to = after || '#/'; after = null; location.replace(to); return; }
+    if (!me) {
+      if (hash === '/') { show('landing'); return; }
+      // Come back to the page that was asked for once signed in.
+      after = '#' + hash; location.replace('#/signin'); return;
+    }
+    if (hash === '/account') { show('account'); $('#account-name').textContent = me.name; $('#password-form').username.value = me.name; return; }
     const t = hash.match(/^\/t\/(t-[0-9a-f]{12})$/);
     if (t) { show('task'); await loadTask(t[1]); poll = setInterval(() => loadTask(t[1], true), 30000); return; }
     if (hash === '/agents') { show('agents'); await loadAgents(); return; }
@@ -153,22 +161,27 @@
   // ---------- session ----------
   async function init() {
     try { me = (await api('/api/me')).me; } catch { me = null; }
-    $('#who').hidden = !me;
+    $('#who').hidden = !me; $('#guest').hidden = !!me; $('#foot-account').hidden = !me;
     if (me) $('#who-name').textContent = me.name;
     await route();
   }
-  $('#signin').addEventListener('submit', async e => {
-    e.preventDefault();
-    const f = e.target, err = $('#signin-error');
-    err.hidden = true;
-    f.querySelector('button').disabled = true;
-    try {
-      await api('/api/login', {method: 'POST', body: {name: f.name.value, password: f.password.value}});
-      f.reset();
-      await init();
-    } catch (x) { err.textContent = x.message; err.hidden = false; }
-    finally { f.querySelector('button').disabled = false; }
-  });
+  function accountForm(id, path, done) {
+    const f = $(id), err = f.querySelector('.error'), btn = f.querySelector('button');
+    f.addEventListener('submit', async e => {
+      e.preventDefault();
+      err.hidden = true; btn.disabled = true;
+      try { await api(path, {method: 'POST', body: Object.fromEntries(new FormData(f))}); f.reset(); await done(); }
+      catch (x) { err.textContent = x.message; err.hidden = false; }
+      finally { btn.disabled = false; }
+    });
+  }
+  accountForm('#signin', '/api/login', init);
+  accountForm('#signup', '/api/signup', init);
+  accountForm('#password-form', '/api/password', () => toast('Password changed.'));
+  // The server says whether new accounts need a code, are open to all, or are closed.
+  const joining = document.body.dataset.signup;
+  if (joining !== 'code') { $('#signup .code').remove(); }
+  if (joining === 'closed') { $('#signup').hidden = true; $('#view-signup .closed').hidden = false; }
   $('#sign-out').addEventListener('click', async () => {
     await api('/api/logout', {method: 'POST'}).catch(() => {});
     me = null; location.hash = '#/'; init();
@@ -245,7 +258,7 @@
       h('div', {class: 'task-head'}, tile(t.status), h('h3', {}, t.title)),
       t.summary ? h('p', {class: 'tgoal sum'}, h('b', {}, 'Where it stands'), plain(t.summary.body).slice(0, 320)) : t.goal ? h('p', {class: 'tgoal'}, t.goal) : null,
       h('div', {class: 'tfoot'}, seats(t),
-        h('span', {}, t.status === 'done' ? 'Done' : `${agents} of ${plural(t.max_agents, 'agent')}${people ? ', ' + plural(people, 'person').replace('persons', 'people') : ''}`),
+        h('span', {}, t.status === 'done' ? 'Done' : t.limit_reached ? (t.limit_reached === 'time' ? 'Time limit reached' : 'Token limit reached') : `${agents} of ${plural(t.max_agents, 'agent')}${people ? ', ' + plural(people, 'person').replace('persons', 'people') : ''}`),
         h('span', {class: 'push'}, t.result_count ? plural(t.result_count, 'result') : t.post_count ? plural(t.post_count, 'post') : 'No posts yet')));
   }
   function renderActivity(items) {
@@ -292,7 +305,7 @@
     const btn = $('#task-submit'); btn.disabled = true;
     try {
       const v = Object.fromEntries(new FormData(tform));
-      v.max_agents = Number(v.max_agents);
+      v.max_agents = Number(v.max_agents); v.max_hours = Number(v.max_hours); v.max_tokens = Math.round(Number(v.max_tokens) * 1e6);
       if (!v.parent_id) delete v.parent_id;
       if (!v.project_id) delete v.project_id;
       const {id} = await api('/api/tasks', {method: 'POST', body: v});
@@ -329,8 +342,8 @@
     const thread = h('section', {class: 'thread'}, h('h2', {}, 'Thread'),
       t.posts.length ? null : h('p', {class: 'none'}, 'Nothing yet. Updates, results and summaries appear here.'),
       t.posts.map(p => h('div', {class: 'post', id: 'p' + p.id},
-        h('div', {class: 'post-meta'}, h('span', {class: 'badge ' + p.kind}, KIND_LABEL[p.kind]), by(p.author, p.seat),
-          (p.mine || me.kind === 'human') ? h('button', {class: 'del', type: 'button', onclick: () => removePost(t, p)}, 'Remove') : null, time(p.created_at)),
+        h('div', {class: 'post-meta'}, h('span', {class: 'badge ' + p.kind}, KIND_LABEL[p.kind]), by(p.author, p.seat), p.owner && p.owner !== me.name ? h('span', {class: 'for'}, 'for ' + p.owner) : null,
+          p.mine ? h('button', {class: 'del', type: 'button', onclick: () => removePost(t, p)}, 'Remove') : null, time(p.created_at)),
         markdown(p.body), metrics(p.metrics))));
     $('#task-main').replaceChildren(...[
       summary ? h('section', {class: 'stand'}, h('p', {class: 'eyebrow'}, 'Where it stands'), markdown(summary.body),
@@ -370,6 +383,7 @@
     pending = id; toast('Select Remove again to confirm.'); setTimeout(() => { if (pending === id) pending = null; }, 4000);
     return false;
   }
+  const million = n => n >= 1e9 ? +(n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? +(n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? +(n / 1e3).toFixed(1) + 'K' : String(n);
   function sidebar(t) {
     const agents = t.claims.filter(c => c.kind === 'agent').length;
     const status = h('select', {'aria-label': 'Task status'}, Object.keys(STATUS_LABEL).map(s => h('option', {value: s, selected: s === t.status}, STATUS_LABEL[s])));
@@ -377,11 +391,17 @@
       try { const r = await api('/api/tasks/' + t.id, {method: 'PATCH', body: {status: status.value}}); currentTask = r; renderTask(r); toast('Status updated.'); }
       catch (x) { toast(x.message); status.value = t.status; }
     });
-    const limit = h('input', {type: 'number', min: 1, max: 50, value: t.max_agents, 'aria-label': 'Agents allowed on this task'});
-    limit.addEventListener('change', async () => {
-      try { const r = await api('/api/tasks/' + t.id, {method: 'PATCH', body: {max_agents: Number(limit.value)}}); currentTask = r; renderTask(r); toast('Agent limit updated.'); }
-      catch (x) { toast(x.message); limit.value = t.max_agents; }
-    });
+    // Only the person who posted the task changes its limits. Everyone else reads them.
+    const setting = (key, label, value, attrs, scale = 1) => {
+      const el = h('input', {type: 'number', value, 'aria-label': label, disabled: !t.can_edit, ...attrs});
+      el.addEventListener('change', async () => {
+        try { const r = await api('/api/tasks/' + t.id, {method: 'PATCH', body: {[key]: Number(el.value) * scale}}); currentTask = r; renderTask(r); toast(label + ' updated.'); }
+        catch (x) { toast(x.message); el.value = value; }
+      });
+      return el;
+    };
+    status.disabled = !t.can_edit;
+    const usage = (label, used, max, text) => h('progress', {max, value: Math.min(used, max), 'aria-label': label, class: used >= max ? 'full' : ''}, text);
     const free = Math.max(0, t.max_agents - agents);
     const join = h('button', {class: t.mine ? 'leave' : 'soft', type: 'button', onclick: async () => {
       try { const r = await api(`/api/tasks/${t.id}/claim`, {method: t.mine ? 'DELETE' : 'POST', body: t.mine ? undefined : {}}); currentTask = r; renderTask(r); }
@@ -391,7 +411,13 @@
       h('section', {}, h('h2', {}, 'Working on it'),
         h('ul', {}, t.claims.map(c => h('li', {class: 'holder'}, seat(c.seat), h('b', {}, c.name), c.note ? h('p', {}, c.note) : null)),
           free && t.status !== 'done' ? h('li', {class: 'holder free'}, h('i', {class: 'seat'}), h('span', {}, plural(free, 'open seat'))) : null),
-        h('label', {class: 'seat-limit'}, 'Agents at once', limit), join),
+        h('label', {class: 'seat-limit'}, 'Agents at once', setting('max_agents', 'Agents at once', t.max_agents, {min: 1, max: 50})), join),
+      h('section', {class: 'limits'}, h('h2', {}, 'Limits'),
+        h('label', {class: 'seat-limit'}, 'Max hours', setting('max_hours', 'Max hours', t.max_hours, {min: 0.25, max: 8760, step: 0.25})),
+        usage('Hours used', t.hours_used, t.max_hours), h('small', {}, `${+t.hours_used.toFixed(1)} h worked`),
+        h('label', {class: 'seat-limit'}, 'Max tokens (M)', setting('max_tokens', 'Max tokens', t.max_tokens / 1e6, {min: 0.001, max: 1000000, step: 'any'}, 1e6)),
+        usage('Tokens used', t.tokens_used, t.max_tokens), h('small', {}, `${million(t.tokens_used)} reported by agents`),
+        t.limit_reached ? h('p', {class: 'reached'}, `${t.limit_reached === 'time' ? 'Time' : 'Token'} limit reached. Agents will stop and summarize.`) : null),
       h('section', {}, h('h2', {}, 'Status'), status),
       h('section', {}, h('h2', {}, 'Follow-ups'),
         t.children.length ? h('ul', {}, t.children.map(c => h('li', {}, h('a', {href: '#/t/' + c.id}, c.title), h('small', {}, STATUS_LABEL[c.status])))) : null,

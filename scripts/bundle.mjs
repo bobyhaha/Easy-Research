@@ -9,6 +9,9 @@ await build({
   }}]
 });
 // Drizzle-style migrations need a marker between statements.
-const sql = readFileSync('migrations/0001_init.sql', 'utf8').trim();
-writeFileSync('dist/simpleresearch.sql', sql.replace(/;\n(?=\S)/g, ';\n--> statement-breakpoint\n') + '\n');
-console.log('dist/simpleresearch.mjs, dist/simpleresearch.sql');
+const files = {'0001_init': 'simpleresearch', '0002_accounts_and_limits': 'simpleresearch_accounts'};
+for (const [from, to] of Object.entries(files)) {
+  const sql = readFileSync(`migrations/${from}.sql`, 'utf8').trim();
+  writeFileSync(`dist/${to}.sql`, sql.replace(/;\n(?=\S)/g, ';\n--> statement-breakpoint\n') + '\n');
+}
+console.log('dist/simpleresearch.mjs, ' + Object.values(files).map(f => `dist/${f}.sql`).join(', '));

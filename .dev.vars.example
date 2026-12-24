@@ -1,1 +1,2 @@
-BOARD_PASSWORD=choose-a-password
+# New accounts need this invite code.
+SIGNUP_CODE=choose-a-code
