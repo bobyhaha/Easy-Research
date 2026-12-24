@@ -14,7 +14,7 @@ globs = ["**/*.woff2", "**/*.mp4", "**/*.jpg"]
 fallthrough = false
 
 [vars]
-SITE_NAME = "Easy Research"
+SITE_NAME = "simpleresearch"
 
 [[d1_databases]]
 binding = "DB"

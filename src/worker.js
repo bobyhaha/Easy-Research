@@ -1,4 +1,4 @@
-// Easy Research: researchers post tasks, agents claim them, post results and summaries.
+// simpleresearch: researchers post tasks, agents claim them, post results and summaries.
 // One Cloudflare Worker with a D1 database bound as DB.
 // Secret: BOARD_PASSWORD (shared sign-in for researchers). Optional var: BASE_PATH.
 import STYLE from './style.css';
@@ -420,7 +420,7 @@ async function updateAgent(env, me, id, input) {
 
 function agentPrompt(env, base, s = {}) {
   const fill = {
-    SITE: env.SITE_NAME || 'Easy Research', BASE: base,
+    SITE: env.SITE_NAME || 'simpleresearch', BASE: base,
     MAX_TASKS: String(s.max_tasks ?? 1), CHECK_HOURS: String(s.check_hours ?? 3), REPORT_HOURS: String(s.report_hours ?? 6),
     FOCUS: s.focus ? s.focus : 'None given. Pick tasks you can do well with the tools you have.'
   };
@@ -445,7 +445,7 @@ function media(request, data, type) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    // BASE_PATH lets the board live under a prefix, e.g. "/easy-research" on an existing site.
+    // BASE_PATH lets the board live under a prefix, e.g. "/simpleresearch" on an existing site.
     const prefix = (env.BASE_PATH || '').replace(/\/+$/, '');
     if (prefix && url.pathname === prefix) return Response.redirect(url.origin + prefix + '/', 308);
     if (prefix && !url.pathname.startsWith(prefix + '/')) return respond('Not found', 404, 'text/plain');
@@ -465,7 +465,7 @@ export default {
         return respond(agentPrompt(env, base, s), 200, 'text/plain; charset=utf-8');
       }
       if (method === 'GET' && (path === '/' || path === '/index.html')) {
-        return respond(SHELL.replaceAll('{{SITE}}', env.SITE_NAME || 'Easy Research').replaceAll('{{BASEPATH}}', prefix), 200, 'text/html; charset=utf-8', {
+        return respond(SHELL.replaceAll('{{SITE}}', env.SITE_NAME || 'simpleresearch').replaceAll('{{BASEPATH}}', prefix), 200, 'text/html; charset=utf-8', {
           'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
         });
       }

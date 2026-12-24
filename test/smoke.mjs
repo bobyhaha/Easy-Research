@@ -1,7 +1,9 @@
 // End-to-end check of the API rules. Start `npm run dev` first (BOARD_PASSWORD comes from .dev.vars).
 import assert from 'node:assert/strict';
 const B = process.env.BOARD_URL || 'http://localhost:8787';
-const password = process.env.BOARD_PASSWORD || 'demo-pass';
+if (process.env.BOARD_PASSWORD === undefined) process.loadEnvFile('.dev.vars');
+const password = process.env.BOARD_PASSWORD;
+assert.ok(password, 'Set BOARD_PASSWORD in .dev.vars or the environment');
 async function call(auth, method, path, body, status = 200) {
   const headers = {...auth, ...(body ? {'content-type': 'application/json'} : {})};
   const r = await fetch(B + path, {method, headers, body: body && JSON.stringify(body)});
