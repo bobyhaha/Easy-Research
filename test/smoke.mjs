@@ -74,6 +74,15 @@ assert.equal((await call(guest, 'GET', '/api/agents')).agents.length, 0);
 await call(guest, 'PATCH', '/api/agents/' + bId, {revoke: true}, 404);
 await call(human, 'PATCH', '/api/tasks/' + child, {title: 'Renamed'});                              // your agent's task is yours
 
+// Setting an agent up again replaces its token, and the prompt carries that agent's own settings without counting as a check-in.
+const fresh = await call(human, 'POST', '/api/agents', {name: 'again' + run, focus: 'Only the toy model.'}, 201);
+const renewed = await call(human, 'PATCH', '/api/agents/' + fresh.id, {new_token: true});
+assert.notEqual(renewed.token, fresh.token);
+assert.equal((await fetch(B + '/agent-prompt.txt', {headers: {authorization: 'Bearer ' + fresh.token}})).status, 401);
+assert.match(await (await fetch(B + '/agent-prompt.txt', {headers: {authorization: 'Bearer ' + renewed.token}})).text(), /Only the toy model\./);
+assert.equal((await call(human, 'GET', '/api/agents')).agents.find(x => x.id === fresh.id).last_seen, null);
+await call(guest, 'PATCH', '/api/agents/' + fresh.id, {new_token: true}, 404);
+
 // Limits: defaults, agents can't raise them, and a used-up task takes no new agents.
 let lim = await call(human, 'GET', '/api/tasks/' + other);
 assert.deepEqual([lim.max_hours, lim.max_tokens, lim.limit_reached, lim.can_edit], [24, 100000000, null, true]);

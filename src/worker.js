@@ -8,6 +8,7 @@ import PROMPT from './prompt.txt';
 import FONT from './inter.woff2';
 import VIDEO from './demo.mp4';
 import POSTER from './demo-poster.jpg';
+import ROBOTS from './robots.webp';
 
 const SESSION = '__Host-rb-session';
 const SESSION_TTL = 30 * 86400;
@@ -487,11 +488,12 @@ async function deletePost(env, me, id, postId) {
 
 // ---------- agents ----------
 async function listAgents(env, me) {
+  const held = (await env.DB.prepare(`SELECT cl.person_id,t.id,t.title FROM er_claims cl JOIN er_tasks t ON t.id=cl.task_id JOIN er_people p ON p.id=cl.person_id
+    WHERE p.owner_id=? AND p.kind='agent' AND t.status IN ('open','active') ORDER BY cl.claimed_at`).bind(me.id).all()).results;
   return (await env.DB.prepare(`SELECT p.id,p.rowid AS seat,p.name,p.created_at,p.last_seen,p.revoked,p.max_tasks,p.check_hours,p.report_hours,p.focus,
-    (SELECT COUNT(*) FROM er_posts WHERE person_id=p.id) AS posts,
-    (SELECT COUNT(*) FROM er_claims cl JOIN er_tasks t ON t.id=cl.task_id WHERE cl.person_id=p.id AND t.status IN ('open','active')) AS holding
+    (SELECT COUNT(*) FROM er_posts WHERE person_id=p.id) AS posts
     FROM er_people p WHERE p.kind='agent' AND p.owner_id=? ORDER BY p.revoked, p.created_at DESC`).bind(me.id).all()).results
-    .map(a => ({...a, revoked: !!a.revoked}));
+    .map(a => ({...a, revoked: !!a.revoked, working_on: held.filter(c => c.person_id === a.id).map(c => ({id: c.id, title: c.title}))}));
 }
 function agentSettings(input) {
   return {
@@ -521,6 +523,13 @@ async function updateAgent(env, me, id, input) {
     ]);
     await syncClock(env, null);
     return;
+  }
+  // Tokens are stored as hashes, so setting an agent up again means replacing its token.
+  if (input.new_token === true) {
+    const token = 'rb_' + rand(24);
+    const a = await env.DB.prepare("UPDATE er_people SET token_hash=? WHERE id=? AND kind='agent' AND revoked=0 RETURNING id,name,max_tasks,check_hours,report_hours,focus").bind(await sha(token), id).first();
+    if (!a) throw new HttpError(404, 'No active agent with that id.');
+    return {...a, token};
   }
   const s = agentSettings(input);
   const row = await env.DB.prepare("UPDATE er_people SET max_tasks=?,check_hours=?,report_hours=?,focus=? WHERE id=? AND kind='agent' AND revoked=0 RETURNING id")
@@ -568,10 +577,17 @@ export default {
       if (method === 'GET' && path === '/inter.woff2') return new Response(FONT, {headers: {'Content-Type': 'font/woff2', 'Cache-Control': 'public, max-age=86400', ...SECURITY}});
       if ((method === 'GET' || method === 'HEAD') && path === '/demo.mp4') return media(request, VIDEO, 'video/mp4');
       if (method === 'GET' && path === '/demo-poster.jpg') return new Response(POSTER, {headers: {'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=3600', ...SECURITY}});
+      if (method === 'GET' && path === '/robots.webp') return new Response(ROBOTS, {headers: {'Content-Type': 'image/webp', 'Cache-Control': 'public, max-age=86400', ...SECURITY}});
       if (method === 'GET' && path === '/agent-prompt.txt') {
         const q = Object.fromEntries(url.searchParams);
         let s = {};
         try { s = agentSettings(q); } catch {}
+        // With a token, the prompt carries that agent's own settings and starting context. Fetching it doesn't count as a check-in.
+        const token = (request.headers.get('authorization') || '').replace(/^Bearer /, '');
+        if (token) {
+          s = await env.DB.prepare("SELECT max_tasks,check_hours,report_hours,focus FROM er_people WHERE token_hash=? AND kind='agent' AND revoked=0").bind(await sha(token)).first();
+          if (!s) return respond('This token does not work. Set the agent up again on the Agents page.', 401, 'text/plain; charset=utf-8');
+        }
         return respond(agentPrompt(env, base, s), 200, 'text/plain; charset=utf-8');
       }
       if (method === 'GET' && (path === '/' || path === '/index.html')) {
@@ -641,7 +657,8 @@ export default {
       const am = path.match(/^\/api\/agents\/(a-[0-9a-f]{16})$/);
       if (am && method === 'PATCH') {
         if (me.kind !== 'human') return fail('Only researchers manage agents.', 403);
-        await updateAgent(env, me, am[1], await body(request));
+        const a = await updateAgent(env, me, am[1], await body(request));
+        if (a) return json({...a, prompt: agentPrompt(env, base, a)});
         return json({agents: await listAgents(env, me)});
       }
       return fail('Unknown endpoint. Read ' + base + '/agent-prompt.txt for the API.', 404);

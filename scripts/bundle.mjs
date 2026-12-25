@@ -3,7 +3,7 @@ import {build} from 'esbuild';
 import {readFileSync, writeFileSync} from 'node:fs';
 await build({
   entryPoints: ['src/worker.js'], outfile: 'dist/simpleresearch.mjs', bundle: true, format: 'esm', target: 'es2022',
-  loader: {'.css': 'text', '.html': 'text', '.txt': 'text', '.woff2': 'binary', '.mp4': 'binary', '.jpg': 'binary'},
+  loader: {'.css': 'text', '.html': 'text', '.txt': 'text', '.woff2': 'binary', '.mp4': 'binary', '.jpg': 'binary', '.webp': 'binary'},
   plugins: [{name: 'client-text', setup(b) {
     b.onLoad({filter: /\.client\.js$/}, async a => ({contents: await (await import('node:fs/promises')).readFile(a.path, 'utf8'), loader: 'text'}));
   }}]

@@ -10,7 +10,7 @@ fallthrough = false
 
 [[rules]]
 type = "Data"
-globs = ["**/*.woff2", "**/*.mp4", "**/*.jpg"]
+globs = ["**/*.woff2", "**/*.mp4", "**/*.jpg", "**/*.webp"]
 fallthrough = false
 
 [vars]

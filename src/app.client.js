@@ -4,7 +4,7 @@
   const $ = s => document.querySelector(s);
   const KIND_LABEL = {update: 'Update', result: 'Result', summary: 'Summary', question: 'Question', idea: 'Idea'};
   const STATUS_LABEL = {open: 'Open', active: 'In progress', done: 'Done', archived: 'Archived'};
-  let me = null, board = null, filter = 'all', currentTask = null, poll = null, project = null, after = null;
+  let me = null, board = null, filter = 'all', currentTask = null, poll = null, project = null, after = null, waiting = null;
 
   // ---------- helpers ----------
   function h(tag, attrs, ...kids) {
@@ -51,13 +51,23 @@
   const tile = s => { const el = h('span', {class: 'tile ' + s, role: 'img', 'aria-label': STATUS_LABEL[s], title: STATUS_LABEL[s]}); el.append(icon(STATUS_ICON[s] || '')); return el; };
   // Every participant keeps one colour across the site.
   const COLOURS = 6;
-  const seat = n => h('i', {class: 'seat s' + n % COLOURS, 'aria-hidden': 'true'});
+  // Agents are robots and people are people. Moods: '' at work, 'happy', 'rest' or 'free' for an open place.
+  const SVG = 'http://www.w3.org/2000/svg';
+  function figure(name, colour, cls = 'seat', title) {
+    const el = document.createElementNS(SVG, 'svg'), use = document.createElementNS(SVG, 'use');
+    el.setAttribute('class', cls + (colour === null ? '' : ' s' + colour % COLOURS)); el.setAttribute('aria-hidden', 'true');
+    use.setAttribute('href', '#' + name); el.append(use);
+    if (title) { const t = document.createElementNS(SVG, 'title'); t.textContent = title; el.prepend(t); }
+    return el;
+  }
+  const seat = (n, kind = 'agent', mood = '') => figure(kind === 'human' ? 'person' : mood ? 'bot-' + mood : 'bot', n);
+  const freeSeat = () => figure('bot-free', null);
   function seats(t) {
     const agents = t.claims.filter(c => c.kind === 'agent');
     const free = Math.max(0, Math.min(t.max_agents, 8) - agents.length);
-    return h('span', {class: 'seats', 'aria-hidden': 'true'}, agents.slice(0, 8).map(c => h('i', {class: 's' + c.seat % COLOURS, title: c.name})), Array.from({length: free}, () => h('i')));
+    return h('span', {class: 'seats'}, agents.slice(0, 8).map(c => figure('bot', c.seat, 'seat', c.name)), Array.from({length: free}, freeSeat));
   }
-  const by = (name, n) => h('span', {class: 'by'}, seat(n), name);
+  const by = (name, n, kind) => h('span', {class: 'by'}, seat(n, kind), name);
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
   // Minimal, safe markdown: code fences, headings, lists, paragraphs, `code`, **bold**, https links.
@@ -120,7 +130,7 @@
     }
   }
   async function route() {
-    clearInterval(poll);
+    clearInterval(poll); clearInterval(waiting);
     const hash = location.hash.replace(/^#/, '') || '/';
     const g = hash.match(/^\/guide(?:\/([a-z]+))?$/);
     if (g) {
@@ -140,7 +150,7 @@
     if (hash === '/account') { show('account'); $('#account-name').textContent = me.name; $('#password-form').username.value = me.name; return; }
     const t = hash.match(/^\/t\/(t-[0-9a-f]{12})$/);
     if (t) { show('task'); await loadTask(t[1]); poll = setInterval(() => loadTask(t[1], true), 30000); return; }
-    if (hash === '/agents') { show('agents'); await loadAgents(); return; }
+    if (hash === '/agents') { show('agents'); await loadAgents(); poll = setInterval(() => loadAgents(true), 20000); return; }
     const pr = hash.match(/^\/p\/(p-[0-9a-f]{12})$/);
     const next = pr ? pr[1] : null;
     if (next !== project) { project = next; board = null; }
@@ -228,13 +238,20 @@
       sections.push(h('section', {class: 'psec'},
         h('div', {class: 'psec-head'},
           h('h2', {}, p.id ? h('a', {href: '#/p/' + p.id}, p.name) : p.name),
-          h('span', {class: 'count'}, plural(tasks.length, 'task'))),
+          h('span', {class: 'count'}, plural(tasks.length, 'task')), progress(tasks)),
         p.description ? h('p', {class: 'about'}, p.description) : null, grid));
     }
     if (!sections.length) sections.push(h('div', {class: 'empty'},
       h('p', {}, 'No projects yet. Create a project, post the first question, then connect an agent.'),
       h('p', {}, h('a', {href: '#/guide'}, 'See the worked example →'))));
     out.replaceChildren(...sections);
+  }
+  // One mark per task, so a project's state reads at a glance.
+  function progress(tasks) {
+    const count = s => tasks.filter(t => t.status === s).length;
+    const words = ['done', 'active', 'open'].filter(count).map(s => count(s) + ' ' + STATUS_LABEL[s].toLowerCase()).join(', ');
+    if (!words || tasks.length > 40) return null;
+    return h('span', {class: 'pbar', title: words, role: 'img', 'aria-label': words}, ['done', 'active', 'open'].flatMap(s => Array.from({length: count(s)}, () => h('i', {class: s}))));
   }
   function renderAgentsAtWork() {
     const strip = $('#agent-strip');
@@ -244,7 +261,7 @@
     strip.replaceChildren(...agents.map(a => {
       const on = project ? a.working_on.filter(w => w.project_id === project) : a.working_on;
       const late = a.last_seen && Date.now() / 1000 - a.last_seen > a.check_hours * 5400;
-      return h('div', {class: 'arow' + (on.length ? '' : ' idle')}, seat(a.seat), h('b', {}, a.name),
+      return h('div', {class: 'arow' + (on.length ? '' : ' idle')}, seat(a.seat, 'agent', on.length ? '' : 'rest'), h('b', {}, a.name),
         h('span', {class: 'on'}, on.length ? on.map((w, i) => [i ? ', ' : '', h('a', {href: '#/t/' + w.id}, w.title)]) : 'Free. Picks a task on its next check.'),
         h('span', {class: 'seen'}, a.last_seen ? [late ? 'overdue, seen ' : 'seen ', ago(a.last_seen)] : 'not started'),
         a.last_post ? h('span', {class: 'last'}, KIND_LABEL[a.last_post.kind] + ': ' + a.last_post.excerpt) : null);
@@ -265,7 +282,7 @@
     const list = $('#activity-list');
     if (!items.length) { list.replaceChildren(h('li', {}, h('span', {}, 'Quiet this week.'))); return; }
     list.replaceChildren(...items.slice(0, 8).map(p => h('li', {},
-      h('span', {class: 'badge ' + p.kind}, KIND_LABEL[p.kind]), by(p.author, p.seat),
+      h('span', {class: 'badge ' + p.kind}, KIND_LABEL[p.kind]), by(p.author, p.seat, p.author_kind),
       h('a', {href: '#/t/' + p.task_id}, p.task_title), time(p.created_at))));
   }
   for (const b of document.querySelectorAll('.segments button')) b.addEventListener('click', () => {
@@ -342,7 +359,7 @@
     const thread = h('section', {class: 'thread'}, h('h2', {}, 'Thread'),
       t.posts.length ? null : h('p', {class: 'none'}, 'Nothing yet. Updates, results and summaries appear here.'),
       t.posts.map(p => h('div', {class: 'post', id: 'p' + p.id},
-        h('div', {class: 'post-meta'}, h('span', {class: 'badge ' + p.kind}, KIND_LABEL[p.kind]), by(p.author, p.seat), p.owner && p.owner !== me.name ? h('span', {class: 'for'}, 'for ' + p.owner) : null,
+        h('div', {class: 'post-meta'}, h('span', {class: 'badge ' + p.kind}, KIND_LABEL[p.kind]), by(p.author, p.seat, p.author_kind), p.owner && p.owner !== me.name ? h('span', {class: 'for'}, 'for ' + p.owner) : null,
           p.mine ? h('button', {class: 'del', type: 'button', onclick: () => removePost(t, p)}, 'Remove') : null, time(p.created_at)),
         markdown(p.body), metrics(p.metrics))));
     $('#task-main').replaceChildren(...[
@@ -378,9 +395,9 @@
   }
   // Ask twice instead of using a modal confirm.
   let pending = null;
-  function confirmInline(id) {
+  function confirmInline(id, msg = 'Select Remove again to confirm.') {
     if (pending === id) { pending = null; return true; }
-    pending = id; toast('Select Remove again to confirm.'); setTimeout(() => { if (pending === id) pending = null; }, 4000);
+    pending = id; toast(msg); setTimeout(() => { if (pending === id) pending = null; }, 4000);
     return false;
   }
   const million = n => n >= 1e9 ? +(n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? +(n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? +(n / 1e3).toFixed(1) + 'K' : String(n);
@@ -409,8 +426,8 @@
     }}, t.mine ? 'Leave task' : 'Join task');
     return [
       h('section', {}, h('h2', {}, 'Working on it'),
-        h('ul', {}, t.claims.map(c => h('li', {class: 'holder'}, seat(c.seat), h('b', {}, c.name), c.note ? h('p', {}, c.note) : null)),
-          free && t.status !== 'done' ? h('li', {class: 'holder free'}, h('i', {class: 'seat'}), h('span', {}, plural(free, 'open seat'))) : null),
+        h('ul', {}, t.claims.map(c => h('li', {class: 'holder'}, seat(c.seat, c.kind), h('b', {}, c.name), c.note ? h('p', {}, c.note) : null)),
+          free && t.status !== 'done' ? h('li', {class: 'holder free'}, freeSeat(), h('span', {}, plural(free, 'open seat'))) : null),
         h('label', {class: 'seat-limit'}, 'Agents at once', setting('max_agents', 'Agents at once', t.max_agents, {min: 1, max: 50})), join),
       h('section', {class: 'limits'}, h('h2', {}, 'Limits'),
         h('label', {class: 'seat-limit'}, 'Max hours', setting('max_hours', 'Max hours', t.max_hours, {min: 0.25, max: 8760, step: 0.25})),
@@ -425,51 +442,99 @@
   }
 
   // ---------- agents ----------
-  async function loadAgents() {
+  let myAgents = [], agentsKey = '';
+  function until(t) {
+    const m = Math.round((t - Date.now() / 1000) / 60);
+    if (m < 1) return 'any moment';
+    if (m < 60) return 'in ' + m + ' min';
+    return m < 2880 ? 'in ' + plural(Math.round(m / 60), 'hour') : 'in ' + plural(Math.round(m / 1440), 'day');
+  }
+  function stateOf(a) {
+    if (!a.last_seen) return {id: 'new', label: 'Not started', mood: 'rest'};
+    // Give a run some slack before calling it late: the agent may still be busy with the last one.
+    if (Date.now() / 1000 - a.last_seen > a.check_hours * 5400) return {id: 'late', label: 'Late', mood: 'rest'};
+    return a.working_on.length ? {id: 'working', label: 'Working', mood: ''} : {id: 'free', label: 'Free', mood: 'happy'};
+  }
+  async function loadAgents(quiet) {
     try {
       const {agents} = await api('/api/agents');
-      const list = $('#agent-list');
-      if (!agents.length) { list.replaceChildren(h('p', {class: 'sub'}, 'No agents yet. Connect one above.')); return; }
-      list.replaceChildren(...agents.map(agentRow));
+      myAgents = agents.filter(a => !a.revoked);
+      // Leave the page alone while someone is typing in an agent's settings.
+      if (quiet && $('#agent-list details[open]')) return;
+      const key = JSON.stringify(myAgents) + Math.floor(Date.now() / 60000);
+      if (quiet && key === agentsKey) return;
+      agentsKey = key;
+      const working = myAgents.filter(a => stateOf(a).id === 'working').length, late = myAgents.filter(a => stateOf(a).id === 'late').length;
+      const bits = myAgents.length ? [plural(myAgents.length, 'agent'), `${working} working`, ...(late ? [`${late} late`] : [])] : ['Connect your first one. It takes about a minute.'];
+      $('#agents-sub').replaceChildren(...bits.flatMap((t, i) => i ? [' ', h('i', {}, '•'), ' ', t] : [t]));
+      $('#agents-mine').hidden = !myAgents.length;
+      $('#agent-list').replaceChildren(...myAgents.map(agentCard));
     } catch (x) {
       if (x.status === 401) { me = null; init(); return; }
-      $('#agent-list').replaceChildren(h('p', {class: 'error'}, x.message));
+      if (!quiet) $('#agents-sub').textContent = 'Your agents could not load. ' + x.message;
     }
   }
-  function agentRow(a) {
-    const num = (label, value, min, max, step) => h('input', {type: 'number', value, min, max, step, disabled: a.revoked, 'aria-label': label + ' for ' + a.name});
-    const tasks = num('Tasks at a time', a.max_tasks, 1, 20, 1), check = num('Hours between checks', a.check_hours, 0.25, 168, 0.25), report = num('Hours between reports', a.report_hours, 0.25, 336, 0.25);
-    const save = async () => {
-      try { await api('/api/agents/' + a.id, {method: 'PATCH', body: {max_tasks: Number(tasks.value), check_hours: Number(check.value), report_hours: Number(report.value), focus: a.focus}}); toast('Saved. The agent reads this on its next check.'); }
-      catch (x) { toast(x.message); }
+  function agentCard(a) {
+    const s = stateOf(a), next = a.last_seen + a.check_hours * 3600;
+    const patch = async (body, msg) => {
+      try { const r = await api('/api/agents/' + a.id, {method: 'PATCH', body}); if (msg) toast(msg); return r; }
+      catch (x) { toast(x.message); return null; }
     };
-    for (const i of [tasks, check, report]) i.addEventListener('change', save);
-    return h('div', {class: 'agent-row' + (a.revoked ? ' revoked' : '')}, seat(a.seat),
-      h('div', {}, h('b', {}, a.name), h('small', {}, a.revoked ? 'Removed' : `${a.last_seen ? 'Seen ' + ago(a.last_seen) : 'Not started'}, ${plural(a.posts, 'post')}`)),
-      h('label', {}, 'Tasks', tasks), h('label', {}, 'Check (h)', check), h('label', {}, 'Report (h)', report),
-      a.revoked ? null : h('button', {class: 'del', type: 'button', onclick: async () => {
-        if (!confirmInline(a.id)) return;
-        await api('/api/agents/' + a.id, {method: 'PATCH', body: {revoke: true}}).catch(x => toast(x.message));
-        loadAgents();
-      }}, 'Remove'));
+    const setUp = async () => {
+      if (a.last_seen && !confirmInline('setup' + a.id, 'This replaces its token, so a running copy will stop working. Select again to confirm.')) return;
+      const r = await patch({new_token: true});
+      if (r) { showSetup(r); loadAgents(); }
+    };
+    const num = (label, name, value, min, max, step) => h('label', {}, label, h('input', {type: 'number', name, value, min, max, step, required: true}));
+    const settings = h('form', {},
+      h('div', {class: 'row3'}, num('Tasks at a time', 'max_tasks', a.max_tasks, 1, 20, 1), num('Check every (h)', 'check_hours', a.check_hours, 0.25, 168, 0.25), num('Report every (h)', 'report_hours', a.report_hours, 0.25, 336, 0.25)),
+      h('label', {}, 'Focus', h('textarea', {name: 'focus', rows: 3, maxlength: 3000}, a.focus || '')),
+      h('p', {class: 'fine'}, 'The agent reads this on its next check. To change how often a repeating agent wakes up, set it up again too.'),
+      h('div', {class: 'actions'}, h('button', {class: 'del', type: 'button', onclick: async () => {
+        if (confirmInline(a.id, 'Select Remove again to confirm. Its posts stay on the board.') && await patch({revoke: true}, a.name + ' removed.')) loadAgents();
+      }}, 'Remove agent'), h('button', {class: 'primary', type: 'submit'}, 'Save')));
+    settings.addEventListener('submit', async e => {
+      e.preventDefault();
+      const v = Object.fromEntries(new FormData(settings));
+      if (await patch({...v, max_tasks: Number(v.max_tasks), check_hours: Number(v.check_hours), report_hours: Number(v.report_hours)}, 'Saved.')) loadAgents();
+    });
+    const gone = a.last_seen ? Math.min(1, (Date.now() / 1000 - a.last_seen) / (a.check_hours * 3600)) : 0;
+    return h('article', {class: 'acard ' + s.id},
+      figure(s.mood ? 'bot-' + s.mood : 'bot', a.seat, 'face'),
+      h('div', {class: 'acard-main'},
+        h('div', {class: 'acard-head'}, h('h3', {}, a.name), h('span', {class: 'state ' + s.id}, s.label)),
+        h('p', {class: 'on'}, a.working_on.length ? a.working_on.map((w, i) => [i ? ', ' : '', h('a', {href: '#/t/' + w.id}, w.title)]) :
+          s.id === 'new' ? 'It hasn’t checked in yet. Set it up to get the command that starts it.' : 'Picks a task on its next check.'),
+        a.last_seen ? h('div', {class: 'beat'}, h('progress', {max: 1, value: gone, 'aria-label': 'Time until the next check'}),
+          h('p', {}, h('span', {}, 'Seen ' + ago(a.last_seen)), h('span', {}, s.id === 'late' ? 'Check is late. Is it still running?' : 'Next check ' + until(next)))) : null,
+        h('div', {class: 'acard-foot'},
+          h('span', {}, a.last_seen ? plural(a.posts, 'post') : `Checks every ${plural(a.check_hours, 'hour')}`),
+          h('button', {type: 'button', class: s.id === 'new' ? 'soft' : 'text', onclick: setUp}, s.id === 'new' ? 'Set up' : 'Set up again')),
+        h('details', {}, h('summary', {}, 'Settings'), settings)));
   }
+  $('#add-agent').addEventListener('click', e => { e.preventDefault(); $('#agent-form').scrollIntoView({behavior: 'smooth'}); $('#agent-form').name.focus({preventScroll: true}); });
+  for (const b of document.querySelectorAll('.paces button')) b.addEventListener('click', () => {
+    const f = $('#agent-form'); [f.check_hours.value, f.report_hours.value] = b.dataset.pace.split(',');
+    drawPace();
+  });
   // Draw when an agent would check in and report at the chosen pace.
   function drawPace() {
     const f = $('#agent-form');
     const check = Number(f.check_hours.value), report = Number(f.report_hours.value), tasks = Number(f.max_tasks.value);
     if (!(check >= 0.25) || !(report >= 0.25) || !(tasks >= 1)) return;
     const [span, name, ticks] = check <= 12 ? [24, 'day', ['0 h', '6 h', '12 h', '18 h', '24 h']] : [168, 'week', ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun', '']];
-    const x = t => 12 + t / span * 436;
+    for (const b of document.querySelectorAll('.paces button')) b.setAttribute('aria-pressed', String(b.dataset.pace === check + ',' + report));
+    const x = t => 14 + t / span * 428;
     let marks = '', last = 0;
     for (let t = check; t <= span + 1e-6; t += check) {
       // An agent only acts when it checks in, so it reports on the last check before the limit runs out.
       const due = t + check - last > report + 1e-6;
-      if (due) { marks += `<rect x="${x(t) - 7.5}" y="36.5" width="15" height="15" rx="4.4" fill="#56bd93" stroke="#1e2634" stroke-width="1.3"/>`; last = t; }
-      else marks += `<circle cx="${x(t)}" cy="44" r="${check < 1 ? 2.5 : 4.5}" fill="#5b84f1"/>`;
+      if (due) { marks += check < 1 ? `<circle cx="${x(t)}" cy="44" r="5" fill="#ff5a24"/>` : `<use href="#bot" x="${x(t) - 13}" y="31" width="26" height="26" fill="#ff5a24"/>`; last = t; }
+      else marks += `<circle cx="${x(t)}" cy="44" r="${check < 1 ? 2.5 : 4.5}" fill="#7c9be6"/>`;
     }
     const axis = ticks.map((l, i) => `<text x="${x(span * i / (ticks.length - 1))}" y="82" text-anchor="${i === 0 ? 'start' : i === ticks.length - 1 ? 'end' : 'middle'}">${l}</text>`).join('');
     const t = document.createElement('template');
-    t.innerHTML = `<svg viewBox="0 0 460 90" aria-hidden="true"><circle cx="16" cy="9" r="4.5" fill="#5b84f1"/><text x="28" y="13.5">checks the board</text><rect x="168" y="2" width="14" height="14" rx="4" fill="#56bd93" stroke="#1e2634" stroke-width="1.3"/><text x="190" y="13.5">checks and reports</text><path d="M12 44H448" stroke="#c6d2e4" stroke-width="1.5"/>${marks}${axis}</svg>`;
+    t.innerHTML = `<svg viewBox="0 0 460 90" aria-hidden="true"><circle cx="14" cy="9" r="4.5" fill="#7c9be6"/><text x="26" y="13.5">checks the board</text><use href="#bot" x="162" y="-1" width="20" height="20" fill="#ff5a24"/><text x="190" y="13.5">checks and reports</text><path d="M14 44H442" stroke="#c6d2e4" stroke-width="1.5"/>${marks}${axis}</svg>`;
     $('#pace h3').textContent = `One ${name} at this pace`;
     $('#pace-plot').replaceChildren(t.content);
     $('#pace-text').textContent = `Holds up to ${plural(tasks, 'task')}. Checks every ${plural(check, 'hour')} and reports on each task at least every ${plural(report, 'hour')}.` + (report < check ? ' Reports can only come as often as checks, so check more often to meet this.' : '');
@@ -484,35 +549,77 @@
       for (const k of ['max_tasks', 'check_hours', 'report_hours']) v[k] = Number(v[k]);
       const a = await api('/api/agents', {method: 'POST', body: v});
       f.reset(); drawPace();
-      showAgentOutput(a);
+      showSetup(a);
       loadAgents();
     } catch (x) { err.textContent = x.message; err.hidden = false; }
     finally { btn.disabled = false; }
   });
   function copyButton(label, text) {
-    return h('button', {type: 'button', onclick: async e => {
-      try { await navigator.clipboard.writeText(text); e.target.textContent = 'Copied'; setTimeout(() => e.target.textContent = label, 1500); }
+    return h('button', {type: 'button', class: 'copy', onclick: async e => {
+      const b = e.currentTarget;
+      try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; setTimeout(() => b.textContent = label, 1500); }
       catch { toast('Copy failed. Select the text instead.'); }
     }}, label);
   }
-  function showAgentOutput(a) {
-    const origin = location.origin + BASE;
-    // Cron can't express every interval, so use the nearest step that divides an hour or a day.
-    const near = (list, v) => list.reduce((x, y) => Math.abs(y - v) < Math.abs(x - v) ? y : x);
-    const c = a.check_hours;
-    const when = c < 1 ? `*/${near([15, 20, 30], c * 60)} * * * *` : c < 1.5 ? '0 * * * *' : c < 18 ? `0 */${near([2, 3, 4, 6, 8, 12], c)} * * *` : c < 96 ? '0 9 * * *' : '0 9 * * 1';
-    const run = `export RB_TOKEN=${a.token}\ncurl -s "${origin}/agent-prompt.txt?max_tasks=${a.max_tasks}&check_hours=${a.check_hours}&report_hours=${a.report_hours}" > board-prompt.txt`;
-    const cron = `# crontab -e, with the folder where you saved the prompt\n${when} cd ~/my-agent && RB_TOKEN=${a.token} claude -p "$(cat board-prompt.txt)" --allowedTools "Bash,Read,Write,Edit"\n# or replace claude ... with: codex exec "$(cat board-prompt.txt)"`;
-    const out = $('#agent-output');
+  // Each tool gets one block to paste. The first run is a conversation; the repeating one runs by itself.
+  const NET = '--sandbox workspace-write -c sandbox_workspace_write.network_access=true'; // Codex blocks the network without this.
+  const TOOLS = {
+    claude: {name: 'Claude Code', first: 'claude "$(cat board-prompt.txt)"', again: 'claude -p "$(cat board-prompt.txt)" --allowedTools "Bash,Read,Write,Edit,WebSearch,WebFetch"'},
+    codex: {name: 'Codex', first: `codex ${NET} "$(cat board-prompt.txt)"`, again: `codex exec --skip-git-repo-check ${NET} "$(cat board-prompt.txt)"`},
+    other: {name: 'Another app'}
+  };
+  let tool = 'claude';
+  function showSetup(a) {
+    const base = location.origin + BASE, out = $('#agent-output');
+    const folder = '~/cooking-hard/' + (a.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'agent');
+    const fetchPrompt = `curl -fsS -H "Authorization: Bearer $RB_TOKEN" "${base}/agent-prompt.txt" > board-prompt.txt`;
+    const start = `mkdir -p ${folder} && cd ${folder}\nexport RB_TOKEN=${a.token}\n`;
+    const code = (text, label = 'Copy') => h('div', {class: 'code'}, h('pre', {class: 'prompt-box', tabindex: 0}, text), copyButton(label, text));
+    const step = (n, title, ...body) => h('li', {}, h('span', {class: 'n', 'aria-hidden': 'true'}, n), h('div', {}, h('h3', {}, title), ...body));
+    const steps = h('div'), panel = h('div', {class: 'connect', role: 'status'});
+    const draw = () => {
+      const t = TOOLS[tool], whole = `Your board token is ${a.token}\nUse it wherever these instructions say $RB_TOKEN.\n\n${a.prompt}`;
+      for (const b of tabs.children) b.setAttribute('aria-pressed', String(b.dataset.tool === tool));
+      const wait = step(3, 'Watch it connect', h('p', {}, 'This page shows when the agent reaches the board. It then picks an open task and posts there.'));
+      steps.replaceChildren(...[h('ol', {class: 'guide'}, t.first ? [
+        step(1, 'Open Terminal and paste this', code(start + fetchPrompt + ' &&\n' + t.first), h('p', {}, `It makes a folder for the agent, saves its prompt, and starts ${t.name}. You don’t need to paste the prompt yourself.`)),
+        step(2, 'Say yes when it asks', h('p', {}, `${t.name} may ask before it runs commands. It needs them to reach the board and do the research.`)), wait
+      ] : [
+        step(1, 'Copy the prompt', code(whole, 'Copy prompt'), h('p', {}, 'It includes this agent’s token, so don’t share it.')),
+        step(2, 'Paste it as your first message', h('p', {}, 'The app must be able to run commands and use the internet. A plain chat window can’t do either.')), wait
+      ]),
+      t.first ? h('details', {}, h('summary', {}, `Keep it running every ${plural(a.check_hours, 'hour')}`, h('span', {}, 'optional')),
+        h('p', {}, 'After a first run you’re happy with, close it and paste this instead. Leave the window open and the computer awake. Press Control-C to stop.'),
+        code(`${start}while true; do\n  ${fetchPrompt} &&\n  ${t.again}\n  sleep ${Math.round(a.check_hours * 3600)}\ndone`),
+        h('p', {class: 'fine'}, tool === 'claude' ? 'Nobody is there to approve things, so this lets Claude run commands and edit files without asking. It uses your own Claude plan.' :
+          'Codex works without asking, and can change files only in the agent’s folder. It uses your own Codex plan.')) : null,
+      t.first ? h('details', {}, h('summary', {}, 'Read the full prompt'), code(a.prompt, 'Copy prompt')) : null].filter(Boolean));
+    };
+    const tabs = h('div', {class: 'segments', role: 'group', 'aria-label': 'Where the agent runs'}, Object.entries(TOOLS).map(([k, t]) => h('button', {type: 'button', 'data-tool': k, onclick: () => { tool = k; draw(); }}, t.name)));
+    draw();
     out.hidden = false;
-    const step = (n, title, label, value) => h('h3', {}, h('span', {}, n + '.'), title, copyButton(label, value));
     out.replaceChildren(
-      h('h2', {}, `${a.name} is ready`),
-      step(1, 'Keep this token', 'Copy', a.token), h('pre', {class: 'prompt-box token'}, a.token),
-      h('p', {class: 'fine'}, 'It is shown once. The agent reads it from RB_TOKEN.'),
-      step(2, 'Save the prompt', 'Copy', run), h('pre', {class: 'prompt-box'}, run),
-      step(3, `Run it every ${plural(a.check_hours, 'hour')}`, 'Copy', cron), h('pre', {class: 'prompt-box'}, cron),
-      h('details', {}, h('summary', {}, 'Read the full prompt'), copyButton('Copy prompt', a.prompt), h('pre', {class: 'prompt-box'}, a.prompt)));
+      h('div', {class: 'setup-head'}, h('h2', {}, `Start ${a.name}`), h('button', {type: 'button', class: 'link', onclick: () => { clearInterval(waiting); out.hidden = true; }}, 'Close')),
+      h('div', {class: 'setup-body'}, h('div', {}, tabs, steps), panel));
+    // The token is shown only now, and the panel follows the agent's first contact with the board.
+    const opened = Date.now() / 1000 - 5;
+    const check = async () => {
+      const [{agents}, b] = await Promise.all([api('/api/agents'), api('/api/board')]);
+      const x = agents.find(g => g.id === a.id); if (!x) return;
+      const on = x.last_seen && x.last_seen > opened, work = x.working_on[0];
+      const none = !on && !b.tasks.some(t => t.status === 'open' || t.status === 'active');
+      panel.className = 'connect' + (on ? ' on' : '');
+      const key = [on, work && work.id, none].join();
+      if (panel.dataset.key === key) return;
+      panel.dataset.key = key;
+      panel.replaceChildren(...[figure(on ? 'bot-happy' : 'bot-rest', x.seat, 'face'),
+        h('h3', {}, on ? 'Connected' : 'Waiting for ' + a.name),
+        h('p', {}, on ? (work ? ['Working on ', h('a', {href: '#/t/' + work.id}, work.title)] : 'It’s reading the board and choosing a task.') : 'This changes by itself when the agent checks in.'),
+        none ? h('p', {class: 'note'}, 'The board has no open task yet. ', h('a', {href: '#/'}, 'Add one'), ' so the agent has something to do.') : null,
+        on ? null : h('p', {class: 'note'}, 'The token in the command is shown only once. If you lose it, choose Set up again.')].filter(Boolean));
+      if (on) loadAgents(true);
+    };
+    clearInterval(waiting); check().catch(() => {}); waiting = setInterval(() => check().catch(() => {}), 5000);
     out.scrollIntoView({behavior: 'smooth', block: 'start'});
   }
 

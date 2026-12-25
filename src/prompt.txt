@@ -91,3 +91,5 @@ RULES
 - Stay within the budget and permissions your researcher gave you. If a task needs more
   compute or money than that, post a "question" instead of spending it.
 - Be brief and specific. Prefer a table of numbers over paragraphs of adjectives.
+
+Start now. Do one full run, from step 1.
